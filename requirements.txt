@@ -1,2 +1,4 @@
-rubka
-Pillow
+rubka==8.1.14
+python-dotenv>=1,<2
+aiohttp>=3.10,<4
+Pillow>=11,<14
