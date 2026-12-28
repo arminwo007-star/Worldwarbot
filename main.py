@@ -1,4 +1,4 @@
-TOKEN = "DBHBAH0EEOEMNAHFZFVFJBEJZPDRVSHJKXZEZIPTRZYQKNNVAOUVGKOXLGUKOAUZ"  # توکن ربات را بین دو علامت نقل‌قول بگذار
+TOKEN = ""  # توکن ربات را بین دو علامت نقل‌قول بگذار
 
 """WORLD WAR MANAGER | Python 3.12
 python -m pip install rubka==8.1.14 Pillow aiohttp
