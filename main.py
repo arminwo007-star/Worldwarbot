@@ -1656,7 +1656,20 @@ class Manager:
 
 
 CODE = Path(__file__).resolve().parent
-ROOT = Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "/data").resolve()
+def storage_root():
+    mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    path = Path(mount or "/data").resolve()
+    if path.is_dir() and os.access(path, os.W_OK):
+        if not mount:
+            print("No Railway Volume detected. Data may be temporary.", flush=True)
+        return path
+    if mount:
+        raise RuntimeError("Configured Railway volume unavailable. Check mount: " + mount)
+    print("WARNING: No Railway Volume. Temporary data may be lost on redeploy.", flush=True)
+    return CODE if os.access(CODE, os.W_OK) else Path(tempfile.mkdtemp(prefix="worldwar-"))
+
+
+ROOT = storage_root()
 
 
 def backup_error(exc):
@@ -2755,8 +2768,6 @@ history.replaceState(null,'','/backup');
 
 
 async def run():
-    if not ROOT.is_dir():
-        sys.exit("Attach a Railway Volume at /data")
     os.chdir(ROOT)
     token = BOT_TOKEN
     if not token:
