@@ -1,7 +1,10 @@
-TOKEN = "DBHBAH0EEOEMNAHFZFVFJBEJZPDRVSHJKXZEZIPTRZYQKNNVAOUVGKOXLGUKOAUZ"  # توکن ربات را بین دو علامت نقل‌قول بگذار
+# فقط این سه خط را پر کن. اگر در Railway تنظیم کرده‌ای، خالی بگذار.
+TOKEN = "DBHBAH0EEOEMNAHFZFVFJBEJZPDRVSHJKXZEZIPTRZYQKNNVAOUVGKOXLGUKOAUZ"  # توکن ربات
+ADMIN_PASSWORD = "admin12358791392ghjkef5"  # رمز پنل
+ADMIN_ID = "u0K8dPT04425db5594e9be67c591e559"  # شناسه متنی حساب از دستور /myid
+# --- END SETTINGS ---
 
-ADMIN_ID = "u0K8dPT04425db5594e9be67c591e559"  # شناسه حساب خودت از /myid در خصوصی ربات
-ADMIN_PASSWORD = "admin12358791392ghjkef5"
+import os
 
 """WORLD WAR MANAGER | Python 3.12
 python -m pip install rubka==8.1.14 Pillow aiohttp
@@ -15,7 +18,6 @@ import tempfile
 import zipfile
 from contextlib import closing
 import logging
-import os
 import re
 import random
 import sqlite3
@@ -25,6 +27,16 @@ import unicodedata
 from pathlib import Path
 
 import aiohttp
+
+# Compatibility with existing Railway deployments.
+def configured(key, value):
+    return value.strip() or os.environ.get(key, "").strip()
+
+BOT_TOKEN = configured("TOKEN", TOKEN)
+PANEL_PASSWORD = configured("ADMIN_PASSWORD", ADMIN_PASSWORD)
+OWNER_UID = configured("ADMIN_ID", ADMIN_ID)
+
+
 
 FONT_HELP = """✦ فونت متنی
 برای دیدن ۸ مدل بنویس «فونت سلام» یا «فونت World War».
@@ -421,8 +433,9 @@ def talk_reply(text, learned, who, again):
 PANEL = """👑 پنل خصوصی سازنده
 وضعیت  •  گروه ها  •  کاربران
 صفحه بعد ← کاربران ۲ یا گروه ها ۲
+دانلود بکاپ ← لینک خصوصی ZIP
 بکاپ ← همه دیتابیس‌ها و سورس بدون رمز و توکن
-بازیابی  •  بازگشت بکاپ
+بازیابی  •  بازگشت بکاپ  •  بازیابی ریلی
 پیام همگانی  •  لغو  •  گزارش همگانی
 خاموش  •  روشن  ← همه گروه‌ها
 سخنگو خاموش  •  سخنگو روشن
@@ -1642,7 +1655,8 @@ class Manager:
         await self.say(f"{title}\n{await self.member_label(uid2)}{duration}")
 
 
-ROOT = Path(__file__).resolve().parent
+CODE = Path(__file__).resolve().parent
+ROOT = Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "/data").resolve()
 
 
 def backup_error(exc):
@@ -1843,6 +1857,7 @@ class Groups:
         self.draft = None
         self.stop_broadcast = False
         self.mailing = None
+        self.download = None
         self.auth = {}
         self.password_request = (None, 0)
 
@@ -2007,6 +2022,119 @@ class Groups:
             + (f"\n\nادامه ← {section} {page + 1}" if page < pages else "")
         )
 
+    def revoke_download(self):
+        if self.download:
+            _, _, handle, timer = self.download
+            self.download = None
+            timer.cancel()
+            handle.close()
+
+    def download_link(self, path):
+        domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
+        if not re.fullmatch(r"[a-zA-Z0-9.-]+", domain):
+            return "در Railway بخش Networking گزینه Generate Domain را بزن و دوباره «دانلود بکاپ» بفرست."
+        token = secrets.token_urlsafe(32)
+        self.revoke_download()
+        self.download = (
+            token,
+            time.monotonic() + 300,
+            path.open("rb"),
+            asyncio.get_running_loop().call_later(300, self.revoke_download),
+        )
+        return (
+            "🔐 لینک خصوصی و یک‌بارمصرف • ۵ دقیقه اعتبار\n"
+            "در مرورگر باز کن و دکمه دانلود را بزن. لینک را به کسی نده.\n"
+            f"https://{domain}/backup#{token}"
+        )
+
+    def fresh_download(self):
+        try:
+            with tempfile.TemporaryDirectory(dir=self.base) as tmp:
+                path = self.archive(tmp)
+                with zipfile.ZipFile(path) as z:
+                    if z.testzip() is not None:
+                        raise zipfile.BadZipFile()
+                # Linux keeps the open file readable after removing its temporary name.
+                return self.download_link(path)
+        except Exception as exc:
+            return (
+                f"ساخت بکاپ ناموفق بود ({backup_error(exc)}). فضای Volume را بررسی کن."
+            )
+
+    def download_app(self):
+        from aiohttp import web
+
+        headers = {
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        }
+
+        async def home(request):
+            return web.Response(text="OK")
+
+        async def page(request):
+            return web.Response(
+                headers=headers,
+                content_type="text/html",
+                text="""<!doctype html>
+<html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>World War Manager</title><h2>دانلود بکاپ خصوصی</h2>
+<form method="post" action="/backup"><input type="hidden" name="key" id="key">
+<button id="save" disabled>دانلود فایل ZIP</button></form>
+<p id="info">لینک کامل را از پیوی ربات در مرورگر باز کن.</p>
+<script>
+const key=location.hash.slice(1);
+if (/^[A-Za-z0-9_-]{43}$/.test(key)){
+document.getElementById('key').value=key;
+document.getElementById('save').disabled=false;
+document.getElementById('info').textContent='این لینک فقط یک بار کار می‌کند.';
+history.replaceState(null,'','/backup');
+}
+</script></html>""",
+            )
+
+        async def fetch(request):
+            if request.content_type != "application/x-www-form-urlencoded":
+                raise web.HTTPBadRequest()
+            token = (await request.post()).get("key", "")
+            current = self.download
+            if (
+                not current
+                or time.monotonic() >= current[1]
+                or not token.isascii()
+                or not secrets.compare_digest(token, current[0])
+            ):
+                return web.Response(
+                    status=410,
+                    headers=headers,
+                    text="لینک معتبر نیست. در پیوی ربات دوباره «دانلود بکاپ» بفرست.",
+                )
+            self.download = None
+            current[3].cancel()
+            with current[2] as f:
+                out = web.StreamResponse(
+                    headers={
+                        **headers,
+                        "Content-Type": "application/zip",
+                        "Content-Disposition": 'attachment; filename="WorldWar-backup.zip"',
+                        "Content-Length": str(os.fstat(f.fileno()).st_size),
+                    }
+                )
+                await out.prepare(request)
+                while chunk := f.read(65536):
+                    await out.write(chunk)
+                await out.write_eof()
+                return out
+
+        app = web.Application(client_max_size=1024)
+        app.router.add_get("/", home)
+        app.router.add_get("/backup", page)
+        app.router.add_post("/backup", fetch)
+        return app
+
     def archive(self, folder):
         folder = Path(folder)
         target = folder / "WorldWar-backup.zip"
@@ -2031,12 +2159,16 @@ class Groups:
                         raise sqlite3.DatabaseError("Snapshot integrity check failed")
                 z.write(dest, dest.name)
             code = Path(__file__).read_text(encoding="utf-8")
-            code = re.sub(
-                r"^(TOKEN|ADMIN_PASSWORD|ADMIN_ID)\s*=.*$", r'\1 = ""', code, flags=re.M
-            )
-            z.writestr("world_war_manager.py", code)
+
+            # Exclude the whole private section, including multiline values.
+            _, marker, body = code.partition("\n# --- END SETTINGS ---\n")
+            if not marker:
+                raise ValueError("Missing settings boundary")
+            clean = "".join(f'{key} = ""\n' for key in ("TOKEN", "ADMIN_PASSWORD", "ADMIN_ID"))
+            z.writestr("world_war_manager.py", clean + marker + body)
             z.writestr(
-                "requirements.txt", "rubka==8.1.14\naiohttp>=3.10,<4\nPillow>=11,<14\n"
+                "requirements.txt",
+                "rubka==8.1.14\naiohttp>=3.10,<4\nPillow>=11,<14\ncryptography>=43\n",
             )
             z.writestr(
                 "restore.txt",
@@ -2119,6 +2251,11 @@ class Groups:
                     path.chmod(0o600)
                     dest = private / "WorldWar-latest.zip"
                     os.replace(path, dest)
+                    if os.getenv("RAILWAY_PUBLIC_DOMAIN"):
+                        return (
+                            "ارسال فایل تأیید نشد. از این لینک دانلود کن.\n"
+                            + self.download_link(dest)
+                        )
                     return (
                         f"⚠️ بکاپ ساخته شد. {phase} تأیید نشد ({code}).\n"
                         "آخرین نسخه سالم در پوشه ربات ذخیره شد.\nprivate_backups/WorldWar-latest.zip\n"
@@ -2231,7 +2368,11 @@ class Groups:
         match = re.fullmatch(
             r"(?:پیام همگانی|ارسال همگانی|همگانی|/broadcast)(?:\s+(.+))?", text, re.S
         )
-        if cmd in {"بازیابی", "بازیابی بکاپ", "/restore", "بازگشت بکاپ"} or match:
+        if (
+            cmd
+            in {"بازیابی", "بازیابی بکاپ", "/restore", "بازگشت بکاپ", "بازیابی ریلی"}
+            or match
+        ):
             if busy:
                 await send("ابتدا پایان ارسال همگانی را صبر کن یا «لغو» بفرست.")
                 return True
@@ -2241,7 +2382,7 @@ class Groups:
                 "expires": now + 300,
                 "kind": "message" if match else "zip",
             }
-            if not match and cmd != "بازگشت بکاپ":
+            if not match and cmd not in {"بازگشت بکاپ", "بازیابی ریلی"}:
                 await send(
                     "📦 فایل ZIP بکاپ ربات را تا ۵ دقیقه دیگر همین‌جا به صورت فایل بفرست. فعلاً چیزی تغییر نمی‌کند. برای انصراف «لغو» بفرست."
                 )
@@ -2264,7 +2405,16 @@ class Groups:
             return False
         if draft["kind"] == "zip":
             rollback = cmd == "بازگشت بکاپ"
-            if not rollback and not file.get("file_id"):
+            railway = cmd == "بازیابی ریلی"
+            if railway and (
+                not os.getenv("RESTORE_KEY") or not (CODE / "backup.enc").is_file()
+            ):
+                self.clear_draft()
+                await send(
+                    "وجود فایل backup.enc و متغیر RESTORE_KEY را در Railway بررسی کن."
+                )
+                return True
+            if not railway and not rollback and not file.get("file_id"):
                 await send("منتظر فایل ZIP هستم. برای انصراف «لغو» بفرست.")
                 return True
             await send("🔎 در حال بررسی فایل و سلامت دیتابیس‌ها…")
@@ -2274,7 +2424,15 @@ class Groups:
                 )
                 folder = Path(temp.name)
                 source = folder / "upload.zip"
-                if rollback:
+                if railway:
+                    from cryptography.fernet import Fernet
+
+                    source.write_bytes(
+                        Fernet(os.environ["RESTORE_KEY"].strip().encode()).decrypt(
+                            (CODE / "backup.enc").read_bytes()
+                        )
+                    )
+                elif rollback:
                     source = self.base / "private_backups" / "before-restore.zip"
                 else:
                     await asyncio.wait_for(
@@ -2298,7 +2456,11 @@ class Groups:
                 or len(text.encode("utf-16-le")) > 6000
                 or any(
                     secret and secret in text
-                    for secret in (TOKEN.strip(), ADMIN_PASSWORD)
+                    for secret in (
+                        BOT_TOKEN,
+                        PANEL_PASSWORD,
+                        os.getenv("RESTORE_KEY"),
+                    )
                 )
             ):
                 await send(
@@ -2387,7 +2549,7 @@ class Groups:
             )
         if cmd in {"/profile", "پروفایلم"}:
             return await self.sync_handle(chat, msg)
-        if not ADMIN_ID.strip() or uid != ADMIN_ID.strip() or not ADMIN_PASSWORD:
+        if not OWNER_UID or uid != OWNER_UID or not PANEL_PASSWORD:
             if cmd == "/admin":
                 return await send(
                     "پنل فقط برای حساب تعیین‌شده در ADMIN_ID باز می‌شود. شناسه خودت را با /myid بگیر."
@@ -2398,6 +2560,7 @@ class Groups:
         if cmd == "/exit" or cmd == "خروج":
             self.clear_draft()
             self.password_request = (None, 0)
+            self.revoke_download()
             self.auth.clear()
             return await send("از پنل خارج شدی.")
         if cmd == "/admin":
@@ -2421,11 +2584,14 @@ class Groups:
                 await self.bot.delete_message(chat, str(msg["message_id"]))
             except Exception:
                 pass
-            if text != ADMIN_PASSWORD:
+            if text != PANEL_PASSWORD:
                 return await send("رمز درست نبود. دوباره /admin بفرست.")
             self.clear_draft()
             self.auth[session] = now + 900
             return await send(PANEL)
+        if cmd in {"دانلود بکاپ", "لینک بکاپ", "/download"}:
+            self.clear_draft()
+            return await send(self.fresh_download())
         if cmd not in {
             "خاموش",
             "روشن",
@@ -2495,7 +2661,7 @@ class Groups:
             if group.startswith("b") and item.get("type") == "NewMessage":
                 if (
                     self.setting("power", "روشن") == "خاموش"
-                    and str(msg.get("sender_id") or "") != ADMIN_ID.strip()
+                    and str(msg.get("sender_id") or "") != OWNER_UID
                 ):
                     return
                 await self.private(group, msg)
@@ -2579,6 +2745,7 @@ class Groups:
                 await process(items)
 
     def close(self):
+        self.revoke_download()
         self.clear_draft()
         if self.mailing and not self.mailing.done():
             self.mailing.cancel()
@@ -2588,10 +2755,12 @@ class Groups:
 
 
 async def run():
+    if not ROOT.is_dir():
+        sys.exit("Attach a Railway Volume at /data")
     os.chdir(ROOT)
-    token = TOKEN.strip()
+    token = BOT_TOKEN
     if not token:
-        sys.exit("در خط اول فایل، توکن ربات را بین دو علامت نقل‌قول TOKEN بگذار.")
+        sys.exit("توکن ربات را در ابتدای فایل یا در Railway تنظیم کن.")
     print("در حال اتصال به روبیکا…", flush=True)
     logging.disable(logging.INFO)
     from rubka import Robot
@@ -2602,6 +2771,7 @@ async def run():
         timeout=aiohttp.ClientTimeout(total=20)
     )
     groups = None
+    runner = None
     try:
         try:
             bot_id = checked(await bot.get_me())["bot"]["bot_id"]
@@ -2610,6 +2780,11 @@ async def run():
                 f"اتصال اولیه ناموفق بود. توکن و اینترنت را بررسی کن. {type(error).__name__}"
             )
         groups = Groups(bot, bot_id, ROOT)
+        from aiohttp import web
+
+        runner = web.AppRunner(groups.download_app(), access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
         print(NAME, "\nربات آماده است. در هر گروه /start یا «فعال» بفرست.", flush=True)
         row = groups.index.execute(
             "SELECT cursor FROM progress WHERE bot=?", (bot_id,)
@@ -2633,6 +2808,8 @@ async def run():
                 print("اتصال ناموفق، تلاش دوباره", type(error).__name__, flush=True)
                 await asyncio.sleep(5)
     finally:
+        if runner:
+            await runner.cleanup()
         if groups:
             if groups.mailing:
                 groups.mailing.cancel()
